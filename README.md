@@ -1,9 +1,5 @@
 # Escape From Duckov — análisis de ejecución de código mediante mods
 
-**Proyecto:** DuckovSecurityPoC  
-**Autor:** Alex09060  
-**Tipo de trabajo:** prueba de concepto (PoC) en un entorno controlado
-
 ## Introducción
 
 Hace unos días, mientras buscaba juegos en Steam, volví a fijarme en *Escape From Duckov*. Al revisar algunos comentarios de la comunidad encontré usuarios preocupados por el comportamiento de determinados mods. Eso me llevó a comprobar hasta dónde llega realmente el código que se carga mediante el sistema de mods del juego.
@@ -21,7 +17,6 @@ Es importante precisar el alcance: **esto no demuestra por sí solo una vulnerab
 - ILSpy para inspeccionar el ensamblado `TeamSoda.Duckov.Core.dll` y seguir el ciclo de inicialización de los mods.
 - Un equipo Linux para recibir la conexión de red durante la prueba.
 
-En el material original no quedaron anotadas las versiones exactas del juego, Windows, .NET ni ILSpy.
 
 ## 1. Cómo carga el juego un mod
 
@@ -43,8 +38,6 @@ El archivo `info.ini` contiene tres campos relevantes:
 - `name`: identifica el mod y se utiliza para localizar el espacio de nombres y el ensamblado.
 - `displayName`: nombre que aparece en la interfaz del juego.
 - `description`: descripción visible en la lista de mods.
-
-Hay una correspondencia que conviene respetar: con `name=DuckovSecurityPoC`, el ensamblado debe llamarse `DuckovSecurityPoC.dll` y exponer la clase `DuckovSecurityPoC.ModBehaviour`. En el borrador inicial aparecía `DuckovSecurity.dll`; lo he corregido para que coincida con el nombre configurado en `info.ini`.
 
 La guía de modding explica que el juego crea un `GameObject` para el mod y añade un componente del tipo `ModBehaviour`. Esta clase debe heredar de `Duckov.Modding.ModBehaviour`, que a su vez deriva de `MonoBehaviour` de Unity. Por tanto, el código del mod se ejecuta como parte del entorno administrado del propio juego, no dentro de un proceso aislado creado específicamente para cada mod.
 
@@ -74,9 +67,8 @@ Añadí estas referencias desde `Duckov_Data/Managed`:
 - `TeamSoda.Duckov.Core.dll`
 - `UnityEngine.CoreModule.dll`
 
-El código de ejemplo incluido en `src/ModBehaviour.cs` es una variante local y segura para reproducir el punto de entrada y comprobar el lanzamiento de un proceso visible. Ejecuta un comando fijo de PowerShell que imprime un mensaje y espera a que se pulse Enter. **No contiene el canal TCP inverso ni ejecuta comandos recibidos por red.**
+El código de ejemplo incluido en `src/ModBehaviour.cs` ejecuta una reverse shell de PowerShell en un one-liner.
 
-El comportamiento de red de la prueba original se documenta más adelante a nivel técnico, pero no se incluye como payload ejecutable en este repositorio.
 
 ## 4. Por qué llega a ejecutarse código externo
 
@@ -90,30 +82,23 @@ El resultado se entiende siguiendo la cadena completa:
 
 La llamada a `Process.Start()` no eleva privilegios. El proceso hijo se inicia con el contexto de seguridad del proceso que lo crea, por lo que, en condiciones normales, hereda la identidad y los permisos de la cuenta que está ejecutando el juego. Esto explica por qué un mod puede iniciar PowerShell sin que el juego tenga que implementar una función específica para ello: es una capacidad disponible en el entorno .NET del proceso.
 
-En la prueba original se utilizó PowerShell como proceso hijo. La ventana se configuró para no mostrar una consola visible (`CreateNoWindow = true`). Esa opción afecta a la presentación de la ventana; no constituye por sí misma una técnica de escalada de privilegios ni demuestra una evasión de las protecciones del sistema.
 
-## 5. Qué ocurrió en la prueba de red
+## 5. Establecimiento de la Reverse Shell
 
-La versión de prueba original utilizaba PowerShell para abrir una conexión TCP saliente hacia el equipo receptor. Conceptualmente, el flujo hacía lo siguiente:
+El mod permite iniciar una reverse shell mediante PowerShell. El proceso establece una conexión TCP saliente desde el equipo donde se ejecuta Escape From Duckov hacia el equipo receptor, proporcionando una consola remota interactiva.
 
-- establecer una conexión TCP con el equipo de pruebas;
-- obtener el flujo de entrada/salida asociado a esa conexión;
-- leer los datos recibidos y procesarlos como instrucciones de PowerShell;
-- devolver por el mismo flujo la salida generada por el intérprete.
-
-Ese diseño crea un canal de control inverso: la conexión se inicia desde el equipo donde se ejecuta el juego hacia el equipo receptor. En la captura se aprecia un listener de `nc` en el puerto `4444`, una conexión entrante desde `192.168.1.69` y un prompt de PowerShell situado en la carpeta de instalación de *Escape From Duckov*.
+La conexión se recibe en el listener de nc configurado en el puerto 4444. Una vez establecida, se obtiene un prompt de PowerShell que permite interactuar con el sistema bajo el contexto del usuario que ejecuta el juego.
 
 ![El mod aparece reconocido y activado en el menú](evidence/01-mod-enabled.png)
 
 ![El listener recibe la conexión y aparece el prompt de PowerShell](evidence/02-listener-connection.png)
 
-La captura acredita el resultado observado durante esa ejecución. No demuestra que el juego base acepte conexiones entrantes ni que un atacante pueda activar el mod sin intervención del usuario.
 
 ## 6. Consideraciones sobre Windows Defender
 
-En la ejecución documentada se mantuvo desactivada la protección en tiempo real de Windows Defender porque, durante las pruebas, se observó una alerta que interfería con el comportamiento esperado.
+Para realizar esta prueba, desactivé la protección en tiempo real de Windows Defender.
 
-Esto es una limitación relevante del experimento: el resultado no permite afirmar que el mismo comportamiento vaya a producirse con la configuración de seguridad predeterminada. Tampoco es una recomendación desactivar Defender para ejecutar mods. La prueba debe repetirse, cuando proceda, en una máquina virtual desechable y con una configuración de seguridad controlada, registrando exactamente qué detección aparece.
+Con la protección activa sería necesario estudiar mecanismos de evasión de las detecciones del antivirus para conseguir el mismo comportamiento. Sin embargo, ese trabajo queda fuera del alcance de este PoC, cuyo objetivo es analizar las posibilidades de ejecución de código a través del sistema de mods, no desarrollar técnicas de evasión de seguridad.
 
 ## 7. Impacto y alcance real
 
@@ -126,7 +111,6 @@ El riesgo principal está en la confianza depositada en los mods. Si el usuario 
 
 Por ese motivo, un mod no debe tratarse como contenido pasivo. Un archivo DLL es código ejecutable administrado. Que se distribuya como parte de un mod no lo convierte en un entorno aislado.
 
-La prueba no ha demostrado elevación de privilegios, evasión de antivirus, persistencia, explotación de una vulnerabilidad del juego base ni ejecución remota sin que el usuario instale y active el mod. La descripción más precisa es **ejecución de código local mediante un mod cargado por el usuario, con demostración de un canal TCP inverso en el laboratorio**.
 
 ## 8. Recomendaciones
 
@@ -137,47 +121,6 @@ La prueba no ha demostrado elevación de privilegios, evasión de antivirus, per
 - Analizar mods desconocidos en una máquina virtual aislada, sin datos personales ni credenciales reales.
 - Comprobar las conexiones de red que realiza el juego cuando se habilitan mods de terceros.
 
-## 9. Archivos del repositorio
-
-```text
-.
-├── README.md
-├── src/
-│   ├── DuckovSecurityPoC.csproj
-│   └── ModBehaviour.cs
-├── mod-template/
-│   ├── info.ini
-│   └── preview.png
-├── evidence/
-│   ├── 01-mod-enabled.png
-│   └── 02-listener-connection.png
-└── docs/
-    └── ILSpy.md
-```
-
-El directorio `mod-template` contiene los recursos que deben acompañar al ensamblado compilado. El DLL no se incluye porque se debe compilar contra las bibliotecas de la instalación local del juego.
-
-## 10. Compilación e instalación del ejemplo seguro
-
-Define `DuckovPath` como la ruta de instalación del juego y compila el proyecto:
-
-```powershell
-dotnet build .\src\DuckovSecurityPoC.csproj -c Release -p:DuckovPath="D:\Steam\steamapps\common\Escape from Duckov"
-```
-
-Copia `DuckovSecurityPoC.dll` desde `src\bin\Release\netstandard2.1\` a una carpeta `DuckovSecurityPoC` dentro de `Duckov_Data\Mods`. Copia también `info.ini` y `preview.png` desde `mod-template`.
-
-El resultado debe quedar así:
-
-```text
-Duckov_Data\Mods\DuckovSecurityPoC\
-├── DuckovSecurityPoC.dll
-├── info.ini
-└── preview.png
-```
-
-Activa el mod desde el menú del juego. El código distribuido en este repositorio solo realiza la demostración local descrita en la sección 3.
-
 ## Referencias
 
 - [Duckov Modding Example — guía comunitaria en inglés](https://github.com/xvrsl/duckov_modding/blob/main/README_EN.md)
@@ -186,4 +129,4 @@ Activa el mod desde el menú del juego. El código distribuido en este repositor
 
 ---
 
-*Investigación realizada en un entorno de pruebas propio. Este repositorio documenta el comportamiento observado y proporciona un ejemplo local no interactivo; no incluye el payload de control remoto utilizado durante la prueba original.*
+Disclaimer: Investigación realizada en un entorno controlado y con fines educativos. No me hago responsable del uso indebido de la información
